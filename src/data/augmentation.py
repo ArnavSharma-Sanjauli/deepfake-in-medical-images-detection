@@ -11,11 +11,18 @@ WHY THESE RULES:
     (nearest-neighbour so the mask stays binary and aligned).
   * Photometric transforms (brightness, contrast, mild Gaussian noise, optional
     mild JPEG compression) change the IMAGE only and never the mask.
+  * Real and fake training images go through EXACTLY the same random draws:
+    augment_pair() never receives the label. In particular the optional JPEG
+    compression uses the SAME probability and the SAME quality range
+    (config: 60-95) for real and fake, so compression strength can never become
+    a label cue. Phase 3 change: the quality range was widened from 70-95 to
+    60-95 in config.yaml (jpeg_settings() reads it).
   * Values come from the "augmentation" section of config.yaml.
 
 WHAT IS IN THIS FILE:
   eval_pair(image, mask, cfg)            -> deterministic resize + binarise (val/test)
   augment_pair(image, mask, cfg, rng)    -> random training augmentation (train)
+  jpeg_settings(cfg)                     -> (prob, quality_min, quality_max), same for both classes
   to_normalized_tensor(image, cfg)       -> float32 [3,H,W] ImageNet-normalised tensor
   mask_to_tensor(mask)                   -> float32 [1,H,W] tensor with values 0.0 / 1.0
 
@@ -49,8 +56,28 @@ def eval_pair(image: Image.Image, mask: Image.Image, cfg: dict):
     return image.convert("RGB"), _as_binary_mask(mask)
 
 
+def jpeg_settings(cfg: dict) -> tuple:
+    """Return (probability, quality_min, quality_max) for JPEG augmentation.
+
+    There is ONE setting for every image: this function does not know the
+    label, so real and fake images get the same probability and the same
+    uniform quality range (default 60..95 from config.yaml).
+    """
+    aug = cfg["augmentation"]
+    prob = float(aug.get("jpeg_prob", 0.0))
+    q_min = int(aug.get("jpeg_quality_min", 60))
+    q_max = int(aug.get("jpeg_quality_max", 95))
+    if not (1 <= q_min <= q_max <= 100):
+        raise ValueError(f"Invalid JPEG quality range [{q_min}, {q_max}] in config.yaml")
+    return prob, q_min, q_max
+
+
 def augment_pair(image: Image.Image, mask: Image.Image, cfg: dict, rng=None):
     """Apply light random augmentation to one training (image, mask) pair.
+
+    NOTE: this function NEVER receives the label. Every random decision below
+    (rotation, brightness, contrast, noise, JPEG) is drawn in the same order
+    with the same settings for every training image, real or fake.
 
     Parameters
     ----------
@@ -113,12 +140,13 @@ def augment_pair(image: Image.Image, mask: Image.Image, cfg: dict, rng=None):
 
     # ------------------------------------------------------------------
     # 4) Optional mild JPEG compression simulation - image only.
-    #    Save the image into memory as JPEG and read it back. The quality is
-    #    randomly chosen between jpeg_quality_min and jpeg_quality_max.
+    #    Save the image into memory as JPEG and read it back. The SAME
+    #    probability and the SAME random quality range (config: 60-95) are
+    #    used for real and fake images, so the compression strength is an
+    #    independent random draw and cannot act as a label cue.
     # ------------------------------------------------------------------
-    if rng.random() < float(aug.get("jpeg_prob", 0.0)):
-        q_min = int(aug.get("jpeg_quality_min", 70))
-        q_max = int(aug.get("jpeg_quality_max", 95))
+    jpeg_prob, q_min, q_max = jpeg_settings(cfg)
+    if rng.random() < jpeg_prob:
         quality = int(rng.integers(q_min, q_max + 1))
         buffer = io.BytesIO()
         image.save(buffer, format="JPEG", quality=quality)

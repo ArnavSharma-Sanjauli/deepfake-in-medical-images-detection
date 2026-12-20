@@ -30,6 +30,7 @@ outputs/metrics/*
 !outputs/metrics/.gitkeep
 outputs/reports/*
 !outputs/reports/.gitkeep
+outputs/smoke/
 
 # --- Knowledge base index files (rebuilt in Phase 4) ---
 knowledge_base/index/*

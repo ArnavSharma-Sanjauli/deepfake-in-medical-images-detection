@@ -11,7 +11,7 @@
 
 project:
   name: "MediScan-RAG"
-  phase: 2                 # Phase 2 of 6: preprocessing, augmentation, leakage-free splits
+  phase: 3                 # Phase 3 of 6: classifier training, calibration, abstention, U-Net localiser
   seed: 42                 # fixed random seed => same sample/split every run
   image_size: 224          # every image/mask is resized to 224x224 (preprocess.py)
 
@@ -29,6 +29,11 @@ paths:
   # --- Google Colab / Google Drive support ---
   use_drive_data: false                 # set to true on Colab after mounting Drive
   drive_raw_data: "/content/drive/MyDrive/MediScan-RAG/data/raw"
+  # Phase 3: every checkpoint / log / figure is ALSO copied to this folder when
+  # it is not empty, e.g. "/content/drive/MyDrive/mediscan-rag/outputs".
+  # The env variable MEDISCAN_DRIVE_OUTPUTS overrides this value (handy in Colab).
+  drive_outputs: ""
+  smoke_dir: "outputs/smoke"            # --smoke test outputs live here (never mixed with real outputs)
 
 data:
   # --- Subset cap for the main dataset (MedForge-90K chest X-ray part) ---
@@ -95,35 +100,68 @@ splitting:
 augmentation:
   # TRAIN ONLY (val/test get resize + ImageNet normalisation only).
   # There is deliberately NO horizontal flip: it would mirror chest anatomy.
+  # Every random draw below is made the SAME way for real and fake images
+  # (augment_pair never sees the label), so augmentation strength can never
+  # become a label cue.
   rotation_degrees: 10.0       # random rotation in [-10, +10] degrees; SAME angle for image and mask
   brightness: 0.15             # brightness factor uniform in [0.85, 1.15]
   contrast: 0.15               # contrast factor uniform in [0.85, 1.15]
-  noise_prob: 0.5              # chance to add mild Gaussian noise to the image
+  noise_prob: 0.5              # chance to add mild Gaussian noise to the image (same for real + fake)
   noise_max_sigma: 0.02        # maximum noise std on a 0..1 pixel scale
-  jpeg_prob: 0.3               # chance to simulate mild JPEG compression on the image
-  jpeg_quality_min: 70         # JPEG quality is picked uniformly from [min, max]
-  jpeg_quality_max: 95
+  jpeg_prob: 0.3               # chance to simulate mild JPEG compression on the image (same for real + fake)
+  jpeg_quality_min: 60         # JPEG quality is picked uniformly from [min, max] = [60, 95]
+  jpeg_quality_max: 95         # (same range for real and fake; Phase 3 fix: used to be 70-95)
 
 # ImageNet statistics used to normalise images before a pretrained model (224x224 RGB).
 imagenet:
   mean: [0.485, 0.456, 0.406]
   std: [0.229, 0.224, 0.225]
 
-# --- Training settings (batch_size + num_workers are already used by dataset.py in Phase 2;
-#     learning_rate + epochs are first used for model training in Phase 3) ---
+# --- Training settings (Phase 3: classifier + U-Net localiser) ---
+# batch_size and num_workers are shared by every DataLoader.
+# Colab (free T4) -> real training; laptop -> --smoke flag only (64 images, 1 epoch, CPU).
 training:
-  batch_size: 32               # DataLoader batch size (dataset.py)
+  batch_size: 32               # DataLoader batch size (dataset.py, train_classifier.py, train_unet.py)
   num_workers: 2               # DataLoader worker processes (0 on Windows if you see issues)
-  learning_rate: 0.0001
-  epochs: 20
+  learning_rate: 0.0001        # (Phase 2 placeholder; classifier.lr below is the value actually used)
+  epochs: 20                   # (Phase 2 placeholder; each model has its own max_epochs below)
+  classifier:
+    backbone: "efficientnet_b0"   # torchvision EfficientNet-B0 with ImageNet weights
+    pretrained: true              # start from ImageNet-pretrained weights
+    dropout: 0.2                  # dropout before the single output logit (real=0, fake=1)
+    lr: 0.0001                    # AdamW learning rate
+    weight_decay: 0.0001          # AdamW weight decay
+    max_epochs: 15                # cosine schedule over this many epochs
+    patience: 4                   # early stopping: stop after 4 epochs without val AUROC improvement
+    pos_weight_path: "outputs/metrics/class_weights.json"  # pos_weight = w_fake / w_real
+  unet:
+    backbone: "resnet18"          # pretrained ResNet18 encoder inside the hand-written U-Net
+    pretrained: true
+    lr: 0.0003                    # AdamW learning rate
+    weight_decay: 0.0001
+    max_epochs: 20
+    patience: 5                   # early stopping on validation Dice (FAKE images only)
+    bce_weight: 1.0               # loss = bce_weight * BCE + dice_weight * (1 - soft Dice)
+    dice_weight: 1.0
+  smoke:                          # --smoke: quick CPU proof that the code runs (never the real run)
+    num_images: 64                # 48 train + 16 validation images, both classes in each
+    num_train: 48
+    batch_size: 8
+    max_epochs: 1                 # 1 epoch is enough to prove the loop works
+
+# --- Phase 3: calibration on validation logits (temperature scaling) ---
+calibration:
+  n_bins: 15                      # bins for the ECE metric and reliability diagram
+  max_iter: 100                   # LBFGS iterations for fitting the single temperature T
+
+# --- Phase 4 placeholders (confidence / entropy gates are used by the RAG step later) ---
+abstention:
+  target_selective_accuracy: 0.95 # Phase 3 abstain rule: accuracy on non-abstained val >= 95%
+  confidence_threshold: 0.65      # placeholder for Phase 4 (not used by abstain.py)
+  entropy_threshold: 0.55         # placeholder for Phase 4 (not used by abstain.py)
 
 rag:
   embedding_model: "all-MiniLM-L6-v2"
   chunk_size: 800
   chunk_overlap: 100
   top_k: 4
-
-abstention:
-  # If the model's confidence is below this value it answers "Inconclusive".
-  confidence_threshold: 0.65
-  entropy_threshold: 0.55
