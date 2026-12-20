@@ -9,8 +9,9 @@ RAG explanations grounded in research papers (Sentence Transformers + FAISS + LL
 > authenticity screening only**. It is **not** a medical diagnostic device and
 > must never be used to make clinical decisions.
 
-**Status:** Phase 1 of 6 complete (project setup, dataset acquisition, data audit).
-No models have been trained yet and there is no web UI yet.
+**Status:** Phase 2 of 6 complete (preprocessing, shortcut check, leakage-free
+splits, augmentation, PyTorch Dataset/DataLoader). No models have been trained
+yet and there is no web UI yet.
 
 ---
 
@@ -44,39 +45,47 @@ mediscan-rag/
 ├── config.yaml                   # all settings (seed 42, image size 224, subset 8000, 70/15/15 ...)
 ├── .gitignore                    # keeps data, weights and caches out of Git
 ├── data/
-│   ├── raw/                      # downloaded datasets (git-ignored, .gitkeep kept)
-│   ├── processed/                # resized/cached images later (git-ignored)
-│   └── splits/                   # train/val/test split CSVs later (git-ignored)
+│   ├── raw/                       # downloaded datasets (git-ignored, .gitkeep kept)
+│   ├── processed/                 # metadata.csv, index.csv, 224x224 PNG images/masks (git-ignored)
+│   └── splits/                    # train/val/test/normal_holdout CSVs (git-ignored)
 ├── notebooks/
-│   └── 01_data_exploration.ipynb # sample grids: real vs fake + mask overlays + audit tables
+│   ├── 01_data_exploration.ipynb  # Phase 1: sample grids, mask overlays, audit tables
+│   └── 02_preprocessing_check.ipynb # Phase 2: splits, shortcut check, processed + augmented grids
 ├── src/
 │   ├── utils/
-│   │   ├── config.py             # load config.yaml, resolve local/Colab paths
-│   │   └── seed.py               # set_seed() for random, numpy, torch
+│   │   ├── config.py              # load config.yaml, resolve local/Colab paths
+│   │   └── seed.py                # set_seed() for random, numpy, torch
 │   ├── data/
-│   │   ├── download_medforge.py  # download chest X-ray subset of MedForge-90K + manifest.csv
+│   │   ├── download_medforge.py   # download chest X-ray subset of MedForge-90K + manifest.csv
 │   │   ├── download_cxr_deepfake.py # optional CXR-Deepfake-Images (AI-generated only)
-│   │   ├── medsynthdetect.py     # read the six MedSynthDetect folders -> manifest.csv
-│   │   └── audit.py              # data audit -> outputs/metrics/data_report.json
-│   ├── models/                   # Phase 3: classifier + U-Net
-│   ├── explain/                  # Phase 3: Grad-CAM / localisation helpers
-│   ├── evaluation/               # Phase 4: metrics, calibration, abstention
-│   ├── rag/                      # Phase 4: chunking, embeddings, FAISS, LLM
-│   ├── api/                      # Phase 5: FastAPI backend
-│   └── report/                   # Phase 5: PDF report with ReportLab
-├── app/                          # Phase 5: Streamlit interface
+│   │   ├── medsynthdetect.py      # read the six MedSynthDetect folders -> manifest.csv
+│   │   ├── audit.py               # data audit -> outputs/metrics/data_report.json
+│   │   ├── build_metadata.py      # Phase 2: master metadata.csv (image, label, class, group, mask ...)
+│   │   ├── shortcut_check.py      # Phase 2: raw vs fake shortcuts -> reports + figures
+│   │   ├── preprocess.py          # Phase 2: 224x224 RGB PNG images + 0/1 masks + index.csv
+│   │   ├── split.py               # Phase 2: grouped 70/15/15 splits + class weights
+│   │   ├── augmentation.py        # Phase 2: train-only augmentation (no horizontal flip)
+│   │   └── dataset.py             # Phase 2: PyTorch Dataset + build_dataloaders(cfg)
+│   ├── models/                    # Phase 3: classifier + U-Net
+│   ├── explain/                   # Phase 3: Grad-CAM / localisation helpers
+│   ├── evaluation/                # Phase 4: metrics, calibration, abstention
+│   ├── rag/                       # Phase 4: chunking, embeddings, FAISS, LLM
+│   ├── api/                       # Phase 5: FastAPI backend
+│   └── report/                    # Phase 5: PDF report with ReportLab
+├── app/                           # Phase 5: Streamlit interface
 ├── knowledge_base/
-│   ├── papers/                   # research paper PDFs for RAG
-│   └── index/                    # FAISS index + chunk store (rebuilt, git-ignored)
+│   ├── papers/                    # research paper PDFs for RAG
+│   └── index/                     # FAISS index + chunk store (rebuilt, git-ignored)
 ├── outputs/
-│   ├── models/                   # trained weights (git-ignored)
-│   ├── figures/                  # plots and sample grids
-│   ├── metrics/                  # data_report.json + later metrics
-│   └── reports/                  # generated PDF reports
+│   ├── models/                    # trained weights (git-ignored)
+│   ├── figures/                   # plots, shortcut histograms, sample grids
+│   ├── metrics/                   # data_report, shortcut_report, class_weights, later metrics
+│   └── reports/                   # generated PDF reports
 ├── tests/
-│   └── test_phase1.py            # quick unit tests for config, loaders, audit
+│   ├── test_phase1.py             # unit tests: config, loaders, audit
+│   └── test_phase2.py             # unit tests: splits, masks, augmentation, dataset
 └── docs/
-    └── MANUAL_DATA_STEPS.md      # exact numbered manual data download steps
+    └── MANUAL_DATA_STEPS.md       # exact numbered manual data download steps
 ```
 
 ---
@@ -95,9 +104,18 @@ with its mask and explanation. Random selection is seeded with 42.
 
 **Leakage note:** MedForge chest fakes are derived from only 1,238 source real
 images. Our `manifest.csv` records `source_image_id` for every image, so Phase 2
-must split **by `source_image_id`** (all derivatives of one source image stay
-in the same split). MedSynthDetect has no source IDs and is therefore only a
-secondary test set.
+splits **by `source_image_id`** (all derivatives of one source image stay in the
+same split). MedSynthDetect has no source IDs and is therefore only a secondary
+test set.
+
+**What Phase 2 splits actually contain:** of the 8,000 images, the 333 real
+`normal` radiographs are held out in `data/splits/normal_holdout.csv` (never
+trained on; used later as a false-positive check). The remaining **7,667 images
+(3,667 real + 4,000 fake) in 4,425 source groups** are split 70/15/15. Note that
+2,000 of the 4,000 fakes were generated from `normal` radiographs; 37 of the 333
+normal-holdout source images therefore also have fake derivatives in the
+splits (710 fake rows, label 1). The normal **images** themselves are excluded
+from train/val/test; those fakes stay in the supervised splits.
 
 Details and manual steps: **[docs/MANUAL_DATA_STEPS.md](docs/MANUAL_DATA_STEPS.md)**
 
@@ -169,10 +187,113 @@ Useful options:
 
 ---
 
+## Phase 2: preprocessing, leakage-free splits and augmentation
+
+### How to run
+
+From `mediscan-rag/`, after the Phase 1 data are in `data/raw/medforge/`:
+
+```bash
+python src/data/build_metadata.py          # 1. master metadata table
+python src/data/preprocess.py              # 2. 224x224 RGB PNG images + 0/1 masks + index.csv
+python src/data/shortcut_check.py          # 3. shortcut report + figures (raw and processed)
+python src/data/split.py                   # 4. grouped 70/15/15 splits + class weights
+python -m unittest discover -s tests -v    # 5. unit tests (Phase 1 + Phase 2)
+jupyter notebook notebooks/02_preprocessing_check.ipynb   # 6. visual check
+```
+
+`preprocess.py` is safe to re-run: existing PNGs are skipped and re-verified. All settings live
+in `config.yaml` (`preprocess`, `splitting`, `augmentation`, `imagenet`, `training`).
+
+### Pipeline
+
+| Step | Script | What it does | Output |
+|---|---|---|---|
+| 1 | `build_metadata.py` | Reads the raw MedForge manifest and image headers; writes one tidy row per image | `data/processed/metadata.csv` |
+| 2 | `preprocess.py` | Resizes every image to 224x224 RGB and saves lossless PNG; resizes masks with NEAREST and binarises to 0/1; all-zero mask for reals; re-opens every pair and checks mask shape == image shape | `data/processed/images/`, `data/processed/masks/`, `data/processed/index.csv` |
+| 3 | `shortcut_check.py` | Compares real vs fake on size, format, file size, JPEG tables, metadata and pixel intensity | `outputs/metrics/shortcut_report.json`, `outputs/figures/shortcut_*.png` |
+| 4 | `split.py` | StratifiedGroupKFold (20 folds) grouped by `source_image_id`; holds out real normal images; computes balanced class weights | `data/splits/{train,val,test,normal_holdout}.csv`, `outputs/metrics/class_weights.json` |
+| 5 | `augmentation.py` + `dataset.py` | PyTorch Dataset returning `(image, label, mask, metadata)` and `build_dataloaders(cfg)` | used by Phase 3 training |
+
+### `metadata.csv` columns
+
+`image_path` (raw path relative to the raw-data root), `label` (0 = real, 1 = fake),
+`pathology_class`, `source_image_id`, `mask_path` (raw mask for fakes, empty for reals),
+`original_width`, `original_height`, `file_format`, `has_real_counterpart_on_disk`.
+
+`data/processed/index.csv` links the raw rows to the processed PNGs through an **opaque
+sample ID** (`sample_00000` ... `sample_07999`, assigned in seeded shuffled order) so file
+names never reveal the label (the raw manifest is ordered all-real first, all-fake second).
+
+### Shortcut check: what was found and fixed
+
+| Trait (raw files) | Real vs fake | abs AUC | Status |
+|---|---|---|---|
+| Dimensions, format, colour mode, subsampling, baseline flag, EXIF/ICC | identical: 1024x1024 JPEG RGB, no metadata | - | no shortcut |
+| JPEG quantisation tables | all 4,000 reals use `369/558`; 2,000 fakes from 5 editors (`flux.1-dev`, `stable-diffusion-3.5-large`, `stable-diffusion-3.5-medium`, `stable-diffusion-xl-1.0-inpainting-0.1`, `step1x-edit`) use `1858/2780` | 0.750 | **shortcut -> removed** by decoding to pixels and saving uniform PNG |
+| Raw file size | median 222.7 KB (real) vs 112.0 KB (fake) | 0.836 | **shortcut -> removed**: the model only sees the pixel tensor; every file is re-saved uniformly |
+| Mean pixel intensity | median 105.4 vs 103.9 | 0.585 | weak; partly compression-driven (same-JPEG control: 0.564) |
+| Pixel intensity std | median 82.8 vs 81.1 | 0.637 | weak; same-JPEG control: 0.561 |
+
+* **Fixed:** every image is now the same format/mode/size (PNG, RGB, 224x224), so the
+  JPEG-table and raw-file-size shortcuts no longer exist in the files the model reads.
+  Label-dependent metadata (`has_real_counterpart_on_disk`, `source_image_id`, editor)
+  and raw/processed file paths stay in CSV/metadata dicts and are never model inputs.
+* **Remaining limitation:** after resizing, a weak global brightness/contrast difference
+  survives (mean abs AUC 0.585, std abs AUC 0.631; fakes are slightly more varied). It is
+  partly real content, not just compression, and is reported honestly. Training applies
+  brightness/contrast/noise/JPEG augmentation so the classifier cannot rely on one fixed
+  global intensity. Processed PNG byte size also differs (fakes carry slightly more fine
+  texture), but it is not a model input and the texture itself is genuine image content.
+
+### Splits and class weights
+
+| Split | Rows | % rows | Groups | Real | Fake | Real % | Fake % |
+|---|---|---|---|---|---|---|---|
+| train | 5,369 | 70.0% | 3,100 | 2,572 | 2,797 | 47.9% | 52.1% |
+| val | 1,149 | 15.0% | 661 | 547 | 602 | 47.6% | 52.4% |
+| test | 1,149 | 15.0% | 664 | 548 | 601 | 47.7% | 52.3% |
+| **total** | **7,667** | **100%** | **4,425** | **3,667** | **4,000** | 47.8% | 52.2% |
+| normal_holdout | 333 | - | 333 | 333 | 0 | 100% | 0% |
+
+* **Zero `source_image_id` overlap** between train/val/test (asserted in `split.py` and the tests).
+* Largest per-class deviation from the overall split ratios: **0.55 percentage points**.
+* `normal_holdout.csv`: 333 real `normal` images (all-zero masks), excluded from all splits;
+  37 of their source groups also have fakes (710 rows) in train/val/test, which stay there.
+* Class weights (train split, `n / (2 * count)`): real `0` = **1.04374**, fake `1` = **0.959778**
+  -> `outputs/metrics/class_weights.json`.
+
+### Augmentation (training split only)
+
+* Random rotation in `[-10, +10]` degrees with the **same angle** for image (bilinear) and
+  mask (nearest-neighbour, stays 0/1). **No horizontal flip** (it would mirror chest anatomy).
+* Brightness and contrast jitter `+-15%`, mild Gaussian noise (sigma up to 0.02, probability
+  0.5) and optional mild JPEG compression (quality 70-95, probability 0.3) on the **image only**.
+* Validation and test: resize (no-op at 224) + ImageNet mean/std normalisation only.
+* `ChestXrayDataset` returns `(image [3,224,224] float32, label int64 0/1, mask [1,224,224]
+  float32 0/1, metadata dict)`; `build_dataloaders(cfg)` builds train/val/test loaders from
+  `config.yaml` (`training.batch_size` = 32, `training.num_workers` = 2).
+
+### Phase 2 outputs
+
+| File | What it contains |
+|---|---|
+| `data/processed/metadata.csv` | Master table: 8,000 rows with the columns listed above |
+| `data/processed/index.csv` | Maps `sample_id` to label, class, group, raw + processed paths and mask area |
+| `data/processed/images/`, `masks/` | 8,000 RGB PNG images and 8,000 binary PNG masks (224x224, git-ignored) |
+| `data/splits/train.csv`, `val.csv`, `test.csv`, `normal_holdout.csv` | Split membership (`fold`, `split` included) |
+| `outputs/metrics/shortcut_report.json` | Raw and processed shortcut check numbers + findings |
+| `outputs/metrics/class_weights.json` | Balanced real/fake weights computed on the train split |
+| `outputs/figures/shortcut_*.png` | File-size, JPEG-table, intensity and processed-check histograms |
+| `notebooks/02_preprocessing_check.ipynb` | Split tables, class plots, shortcut summary, processed and augmented grids |
+| `tests/test_phase2.py` | 19 Phase 2 tests (+ 9 Phase 1 = 28 total, all passing) |
+
+---
+
 ## Roadmap (6 days / 6 phases)
 
-1. **Phase 1 (done):** setup, dataset acquisition, data audit, exploration notebook.
-2. **Phase 2:** preprocessing, leakage-free 70/15/15 splits by source image, dataset loaders.
+1. **Phase 1 (done):** project setup, dataset acquisition, data audit, exploration notebook.
+2. **Phase 2 (done):** metadata, shortcut check, 224x224 PNG preprocessing, leakage-free 70/15/15 splits, augmentation, PyTorch Dataset/DataLoaders.
 3. **Phase 3:** classifier training + U-Net localisation + Grad-CAM.
 4. **Phase 4:** evaluation, confidence calibration, "Inconclusive" abstention, unseen-generator tests, RAG pipeline.
 5. **Phase 5:** FastAPI backend, Streamlit UI, PDF report, MedSynthDetect testing.

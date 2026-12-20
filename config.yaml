@@ -11,9 +11,9 @@
 
 project:
   name: "MediScan-RAG"
-  phase: 1                 # we are in Phase 1 of 6 (data only, no training yet)
+  phase: 2                 # Phase 2 of 6: preprocessing, augmentation, leakage-free splits
   seed: 42                 # fixed random seed => same sample/split every run
-  image_size: 224          # all images will be resized to 224x224 for training
+  image_size: 224          # every image/mask is resized to 224x224 (preprocess.py)
 
 paths:
   raw_data: "data/raw"     # downloaded datasets live here (ignored by git)
@@ -73,12 +73,49 @@ data:
     max_examples_per_list: 25    # keep the JSON report small (list at most 25 paths)
     duplicate_check: true        # hash every image to find exact duplicates
 
-# --- Placeholders for later phases (not used in Phase 1) ---
+# --- Phase 2: preprocessing (all values below are read by the Phase 2 scripts) ---
+preprocess:
+  images_subdir: "images"      # -> data/processed/images/<sample_id>.png  (224x224 RGB PNG)
+  masks_subdir: "masks"        # -> data/processed/masks/<sample_id>.png   (224x224, values 0/1)
+  png_compress_level: 6        # PNG is always lossless; 6 = good speed/size balance
+  num_workers: 4               # parallel worker processes for preprocess.py (4 is safe on 16 GB RAM)
+
+splitting:
+  # We run StratifiedGroupKFold with 20 folds (5% each, stratified by label +
+  # pathology class, groups = source_image_id) and then combine folds:
+  # 14 folds -> train (70%), 3 folds -> val (15%), 3 folds -> test (15%).
+  n_folds: 20
+  val_folds: 3
+  test_folds: 3
+  holdout_pathology: "normal"  # real 'normal' images are NOT used in train/val/test;
+                               # they are saved separately as normal_holdout.csv
+  normal_holdout_name: "normal_holdout.csv"
+  class_weights_path: "outputs/metrics/class_weights.json"
+
+augmentation:
+  # TRAIN ONLY (val/test get resize + ImageNet normalisation only).
+  # There is deliberately NO horizontal flip: it would mirror chest anatomy.
+  rotation_degrees: 10.0       # random rotation in [-10, +10] degrees; SAME angle for image and mask
+  brightness: 0.15             # brightness factor uniform in [0.85, 1.15]
+  contrast: 0.15               # contrast factor uniform in [0.85, 1.15]
+  noise_prob: 0.5              # chance to add mild Gaussian noise to the image
+  noise_max_sigma: 0.02        # maximum noise std on a 0..1 pixel scale
+  jpeg_prob: 0.3               # chance to simulate mild JPEG compression on the image
+  jpeg_quality_min: 70         # JPEG quality is picked uniformly from [min, max]
+  jpeg_quality_max: 95
+
+# ImageNet statistics used to normalise images before a pretrained model (224x224 RGB).
+imagenet:
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+
+# --- Training settings (batch_size + num_workers are already used by dataset.py in Phase 2;
+#     learning_rate + epochs are first used for model training in Phase 3) ---
 training:
-  batch_size: 32
+  batch_size: 32               # DataLoader batch size (dataset.py)
+  num_workers: 2               # DataLoader worker processes (0 on Windows if you see issues)
   learning_rate: 0.0001
   epochs: 20
-  num_workers: 2
 
 rag:
   embedding_model: "all-MiniLM-L6-v2"
