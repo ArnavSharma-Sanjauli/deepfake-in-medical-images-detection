@@ -1,0 +1,92 @@
+# MediScan-RAG configuration file
+# ---------------------------------
+# Every script reads its settings from this single file, so you only change
+# values here (never hard-code paths or numbers inside the Python files).
+#
+# Paths are relative to the project root (the "mediscan-rag/" folder).
+# On Google Colab you can either:
+#   (a) set paths.use_drive_data: true after mounting Google Drive, or
+#   (b) set the environment variable MEDISCAN_DATA_ROOT to any folder.
+# The environment variable wins over the config flag.
+
+project:
+  name: "MediScan-RAG"
+  phase: 1                 # we are in Phase 1 of 6 (data only, no training yet)
+  seed: 42                 # fixed random seed => same sample/split every run
+  image_size: 224          # all images will be resized to 224x224 for training
+
+paths:
+  raw_data: "data/raw"     # downloaded datasets live here (ignored by git)
+  processed_data: "data/processed"
+  splits: "data/splits"    # train/val/test split CSV files (Phase 2)
+  outputs: "outputs"
+  models: "outputs/models"
+  figures: "outputs/figures"
+  metrics: "outputs/metrics"
+  reports: "outputs/reports"
+  papers: "knowledge_base/papers"
+  index: "knowledge_base/index"
+  # --- Google Colab / Google Drive support ---
+  use_drive_data: false                 # set to true on Colab after mounting Drive
+  drive_raw_data: "/content/drive/MyDrive/MediScan-RAG/data/raw"
+
+data:
+  # --- Subset cap for the main dataset (MedForge-90K chest X-ray part) ---
+  # We do NOT download all 34,332 chest X-ray images. We keep at most
+  # subset_size images, split evenly between real and fake (4000 + 4000).
+  subset_size: 8000
+  real_fraction: 0.5       # 50% real  -> 4000 real images
+  fake_fraction: 0.5       # 50% fake  -> 4000 manipulated images (+ masks)
+
+  # --- Train / validation / test split ratios (used in Phase 2) ---
+  split:
+    train: 0.70
+    val: 0.15
+    test: 0.15
+
+  # --- Dataset 1: MedForge-90K (main dataset, hosted on Hugging Face) ---
+  medforge:
+    repo_id: "RichardChenZH/MedForge-90K"
+    modality: "chest-xray"       # only the chest X-ray part of the 90K dataset
+    local_dir: "medforge"        # -> data/raw/medforge/
+    include_masks: true          # download *_bbox_mask.png for every fake image
+    include_explanations: true   # download the short .txt explanation per fake
+    num_workers: 8               # parallel download threads; 8 is gentle on Hugging Face
+                                 # (16 nearly finished but hit HTTP 429 rate limiting)
+
+  # --- Dataset 2: MedSynthDetect (backup + unseen-generator test set) ---
+  # Downloaded by hand from Mendeley Data (see docs/MANUAL_DATA_STEPS.md).
+  medsynthdetect:
+    doi: "10.17632/3vjbk4rw2x.1"
+    local_dir: "medsynthdetect"  # -> data/raw/medsynthdetect/
+
+  # --- Dataset 3: CXR-Deepfake-Images (optional, AI-generated only) ---
+  cxr_deepfake:
+    repo_id: "AI4Med-Lab/CXR-Deepfake-Images"
+    local_dir: "cxr_deepfake"    # -> data/raw/cxr_deepfake/
+    splits: ["test"]             # "train" and/or "test"
+    methods: ["cxrirgen", "progemu"]  # add "qwen" to also fetch the ~1.1 GB Qwen zip
+    max_images: 2000             # cap; 0 means "no cap"
+
+  audit:
+    report_path: "outputs/metrics/data_report.json"
+    max_examples_per_list: 25    # keep the JSON report small (list at most 25 paths)
+    duplicate_check: true        # hash every image to find exact duplicates
+
+# --- Placeholders for later phases (not used in Phase 1) ---
+training:
+  batch_size: 32
+  learning_rate: 0.0001
+  epochs: 20
+  num_workers: 2
+
+rag:
+  embedding_model: "all-MiniLM-L6-v2"
+  chunk_size: 800
+  chunk_overlap: 100
+  top_k: 4
+
+abstention:
+  # If the model's confidence is below this value it answers "Inconclusive".
+  confidence_threshold: 0.65
+  entropy_threshold: 0.55

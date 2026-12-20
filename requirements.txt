@@ -1,0 +1,39 @@
+# MediScan-RAG Python dependencies
+# =================================
+# Install everything with:   pip install -r requirements.txt
+# On Google Colab, torch and torchvision are already installed, so pip simply
+# keeps the existing versions. All other packages install cleanly on Colab.
+#
+# The file is grouped by project phase so you can see what belongs to what.
+
+# ---------------------------------------------------------------------------
+# PHASE 1 - CORE (needed now: setup, data download, audit, exploration)
+# ---------------------------------------------------------------------------
+torch>=2.2.0
+torchvision>=0.17.0
+numpy>=1.26.0
+pandas>=2.2.0
+opencv-python>=4.9.0
+scikit-learn>=1.4.0
+matplotlib>=3.8.0
+pillow>=10.0.0
+tqdm>=4.66.0
+pyyaml>=6.0
+jupyter>=1.0.0
+huggingface_hub>=0.24.0
+
+# ---------------------------------------------------------------------------
+# PHASE 4 - RAG (knowledge base, embeddings, vector search)
+# ---------------------------------------------------------------------------
+faiss-cpu>=1.8.0
+sentence-transformers>=3.0.0
+pypdf>=4.0.0
+
+# ---------------------------------------------------------------------------
+# PHASE 5 - API, WEB UI AND PDF REPORT
+# ---------------------------------------------------------------------------
+fastapi>=0.111.0
+uvicorn>=0.30.0
+python-multipart>=0.0.9
+streamlit>=1.35.0
+reportlab>=4.2.0

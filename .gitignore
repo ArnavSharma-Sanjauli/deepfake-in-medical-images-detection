@@ -1,0 +1,62 @@
+# MediScan-RAG .gitignore
+# -----------------------
+# Rules:
+#   - Never commit datasets (too large, and they are downloaded separately).
+#   - Never commit trained model weights (*.pt, *.pth, checkpoints).
+#   - Never commit Python caches or editor/OS junk.
+#   - DO commit the empty ".gitkeep" files so the folder structure is visible.
+
+# --- Datasets: ignore everything inside the data folders, keep .gitkeep ---
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/splits/*
+!data/splits/.gitkeep
+
+# --- Trained models / weights ---
+outputs/models/*
+!outputs/models/.gitkeep
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+
+# --- Generated outputs (figures, metrics, reports) ---
+outputs/figures/*
+!outputs/figures/.gitkeep
+outputs/metrics/*
+!outputs/metrics/.gitkeep
+outputs/reports/*
+!outputs/reports/.gitkeep
+
+# --- Knowledge base index files (rebuilt in Phase 4) ---
+knowledge_base/index/*
+!knowledge_base/index/.gitkeep
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# --- Virtual environments / secrets ---
+.venv/
+venv/
+env/
+.env
+*.env
+
+# --- Jupyter / Colab ---
+.ipynb_checkpoints/
+drive/
+
+# --- OS / editor junk ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
